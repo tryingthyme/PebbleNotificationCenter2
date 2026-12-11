@@ -22,6 +22,10 @@ jobs:
 
           helpers = r'''#include "connection/packets.h"
 
+          // Space around the inline picture (pixels). Raise for more room.
+          #define PIC_GAP_ABOVE 5
+          #define PIC_GAP_BELOW 1
+
           void window_notification_ui_redraw_scroller_content();
 
           static GBitmap* pic = NULL;
@@ -47,8 +51,14 @@ jobs:
           static void inline_picture_request(void* context)
           {
               pic_timer = NULL;
-              pic_waiting = send_request_image(pic_id, false);
-              if (!pic_waiting && ++pic_tries < 5) pic_timer = app_timer_register(700, inline_picture_request, NULL);
+              // Only ask the phone when this notification actually has pictures (it has a "Show image(s)" action)
+              bool has_picture = false;
+              for (int i = 0; i < window_notification_data.num_actions; i++)
+              {
+                  if (strncmp(window_notification_data.actions[i].text, "Show image", 10) == 0) has_picture = true;
+              }
+              if (has_picture) pic_waiting = send_request_image(pic_id, false);
+              if (!pic_waiting && ++pic_tries < 10) pic_timer = app_timer_register(700, inline_picture_request, NULL);
           }
 
           static void inline_picture_check()
@@ -163,9 +173,9 @@ jobs:
           ''', '''    if (pic)
               {
                   text[cut] = saved;
-                  pic_y = y;
-                  y += gbitmap_get_bounds(pic).size.h + MID_TEXT_VERTICAL_PADDING;
-                  pic_time_y = y;
+                  pic_y = y + PIC_GAP_ABOVE;
+                  pic_time_y = pic_y + gbitmap_get_bounds(pic).size.h + PIC_GAP_BELOW;
+                  y = pic_time_y;
                   y += graphics_text_layout_get_content_size(
                       text + window_notification_data.time_start, body.font,
                       GRect(0, 0, scroller_width - HORIZONTAL_TEXT_PADDING * 3, 3000),
