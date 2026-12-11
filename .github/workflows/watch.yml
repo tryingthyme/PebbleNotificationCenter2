@@ -24,7 +24,7 @@ jobs:
 
           // Space around the inline picture (pixels). Raise for more room.
           #define PIC_GAP_ABOVE 5
-          #define PIC_GAP_BELOW -4
+          #define PIC_GAP_BELOW 4
 
           void window_notification_ui_redraw_scroller_content();
 
@@ -34,6 +34,35 @@ jobs:
           static int pic_id = -1, pic_tries = 0;
           static int16_t pic_y = 0;
           static bool pic_waiting = false;
+
+          #define IMG_TOKEN "{{IMG}}"
+          static int16_t seg_y[2], seg_h[2];
+          static size_t seg_end0 = 0, seg_start1 = 0, seg_end1 = 0;
+          static bool seg_has1 = false;
+
+          static int16_t measure_range(size_t start, size_t end, int16_t width)
+          {
+              char* t = window_notification_data.body_text;
+              if (end <= start) return 0;
+              const char c = t[end];
+              t[end] = 0;
+              const int16_t h = graphics_text_layout_get_content_size(
+                  t + start, body.font, GRect(HORIZONTAL_TEXT_PADDING, 0, width, 3000),
+                  GTextOverflowModeWordWrap, GTextAlignmentLeft).h;
+              t[end] = c;
+              return h;
+          }
+
+          static void draw_range(GContext* ctx, size_t start, size_t end, int16_t y, int16_t h, int16_t width)
+          {
+              char* t = window_notification_data.body_text;
+              if (end <= start) return;
+              const char c = t[end];
+              t[end] = 0;
+              graphics_draw_text(ctx, t + start, body.font, GRect(HORIZONTAL_TEXT_PADDING, y, width, h),
+                  GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+              t[end] = c;
+          }
           static AppTimer* pic_timer = NULL;
 
           void inline_picture_reset()
@@ -104,14 +133,6 @@ jobs:
           '''
           edit('window_notification/window_notification.c',
            ('void window_notification_ui_redraw_scroller_content()\n{', helpers, False),
-           ('    scroll_layer_set_content_size(scroll_layer, GSize(scroller_width, y));', '''    inline_picture_check();
-              if (pic)
-              {
-                  pic_y = y;
-                  y += gbitmap_get_bounds(pic).size.h + MID_TEXT_VERTICAL_PADDING;
-              }
-
-          ''', False),
            ('    if (window_notification_data.icon != NULL)\n    {\n        static GColor palette[2];', '''    if (pic)
               {
                   const GSize size = gbitmap_get_bounds(pic).size;
@@ -156,43 +177,73 @@ jobs:
               return start >= 2 ? start - 2 : 0;
           }
           ''')
-          swap(W, '    body.bounds.origin = GPoint(HORIZONTAL_TEXT_PADDING, y);\n', '''    inline_picture_check();
+          swap(W, r'''    body.bounds.origin = GPoint(HORIZONTAL_TEXT_PADDING, y);
+              body.bounds.size = graphics_text_layout_get_content_size(
+                  body.text,
+                  body.font,
+                  GRect(HORIZONTAL_TEXT_PADDING, 0, scroller_width - HORIZONTAL_TEXT_PADDING * 3, 3000),
+                  GTextOverflowModeWordWrap,
+                  GTextAlignmentLeft
+              );
+              y += body.bounds.size.h + MID_TEXT_VERTICAL_PADDING;
+          ''', r'''    inline_picture_check();
               char* text = window_notification_data.body_text;
-              const size_t cut = pic_text_end();
-              const char saved = text[cut];
-              if (pic) text[cut] = 0;
+              const int16_t body_width = scroller_width - HORIZONTAL_TEXT_PADDING * 3;
+              const size_t msg_end = pic ? pic_text_end() : strlen(text);
+              const char saved = text[msg_end];
+              text[msg_end] = 0;
+              const char* tok = strstr(text, IMG_TOKEN);
+              text[msg_end] = saved;
+              if (tok)
+              {
+                  seg_end0 = tok - text;
+                  if (seg_end0 > 0 && text[seg_end0 - 1] == '\n') seg_end0--;
+                  seg_start1 = (tok - text) + strlen(IMG_TOKEN);
+                  if (text[seg_start1] == '\n') seg_start1++;
+                  seg_end1 = msg_end;
+                  seg_has1 = true;
+              }
+              else
+              {
+                  seg_end0 = msg_end;
+                  seg_has1 = false;
+              }
 
               body.bounds.origin = GPoint(HORIZONTAL_TEXT_PADDING, y);
-          ''')
-          swap(W, '''    inline_picture_check();
+              seg_y[0] = y;
+              seg_h[0] = measure_range(0, seg_end0, body_width);
+              if (seg_h[0] > 0 || !seg_has1) y += seg_h[0] + MID_TEXT_VERTICAL_PADDING;
+              if (pic && seg_has1)
+              {
+                  pic_y = y + PIC_GAP_ABOVE;
+                  y = pic_y + gbitmap_get_bounds(pic).size.h + PIC_GAP_BELOW;
+              }
+              if (seg_has1)
+              {
+                  seg_y[1] = y;
+                  seg_h[1] = measure_range(seg_start1, seg_end1, body_width);
+                  if (seg_h[1] > 0) y += seg_h[1] + MID_TEXT_VERTICAL_PADDING;
+              }
+              if (pic && !seg_has1)
+              {
+                  pic_y = y + PIC_GAP_ABOVE;
+                  y = pic_y + gbitmap_get_bounds(pic).size.h + PIC_GAP_BELOW;
+              }
               if (pic)
               {
-                  pic_y = y;
-                  y += gbitmap_get_bounds(pic).size.h + MID_TEXT_VERTICAL_PADDING;
-              }
-          ''', '''    if (pic)
-              {
-                  text[cut] = saved;
-                  pic_y = y + PIC_GAP_ABOVE;
-                  pic_time_y = pic_y + gbitmap_get_bounds(pic).size.h + PIC_GAP_BELOW;
-                  y = pic_time_y;
-                  y += graphics_text_layout_get_content_size(
-                      text + window_notification_data.time_start, body.font,
-                      GRect(0, 0, scroller_width - HORIZONTAL_TEXT_PADDING * 3, 3000),
-                      GTextOverflowModeWordWrap, GTextAlignmentLeft).h + MID_TEXT_VERTICAL_PADDING;
+                  if (seg_has1) y += 6;
+                  pic_time_y = y;
+                  y += measure_range(window_notification_data.time_start, strlen(text), body_width) + MID_TEXT_VERTICAL_PADDING;
               }
           ''')
           swap(W, '    graphics_draw_text(ctx, body.text, body.font, body.bounds, GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);\n',
-          '''    char* text = window_notification_data.body_text;
-              const size_t cut = pic_text_end();
-              const char saved = text[cut];
-              if (pic) text[cut] = 0;
-              graphics_draw_text(ctx, body.text, body.font, body.bounds, GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+          '''    const int16_t draw_width = bounds.size.w - HORIZONTAL_TEXT_PADDING * 3;
+              draw_range(ctx, 0, seg_end0, seg_y[0], seg_h[0], draw_width);
+              if (seg_has1) draw_range(ctx, seg_start1, seg_end1, seg_y[1], seg_h[1], draw_width);
               if (pic)
               {
-                  text[cut] = saved;
-                  graphics_draw_text(ctx, text + window_notification_data.time_start, body.font,
-                      GRect(HORIZONTAL_TEXT_PADDING, pic_time_y, bounds.size.w - HORIZONTAL_TEXT_PADDING * 3, 80),
+                  graphics_draw_text(ctx, window_notification_data.body_text + window_notification_data.time_start, body.font,
+                      GRect(HORIZONTAL_TEXT_PADDING, pic_time_y, draw_width, 80),
                       GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
               }
           ''')
