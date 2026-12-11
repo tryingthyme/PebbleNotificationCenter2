@@ -9,6 +9,114 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.13"}
       - uses: astral-sh/setup-uv@v6
+      - name: Add inline picture
+        run: |
+          python3 - <<'PY'
+          def edit(f, *pairs):
+              p = 'watch/src/ui/' + f
+              s = open(p).read()
+              for anchor, new, after in pairs:
+                  assert s.count(anchor) == 1, anchor
+                  s = s.replace(anchor, anchor + new if after else new + anchor)
+              open(p, 'w').write(s)
+
+          helpers = r'''#include "connection/packets.h"
+
+          void window_notification_ui_redraw_scroller_content();
+
+          static GBitmap* pic = NULL;
+          static uint8_t* pic_data = NULL;
+          static size_t pic_size = 0, pic_pos = 0;
+          static int pic_id = -1, pic_tries = 0;
+          static int16_t pic_y = 0;
+          static bool pic_waiting = false;
+          static AppTimer* pic_timer = NULL;
+
+          void inline_picture_reset()
+          {
+              if (pic_timer) app_timer_cancel(pic_timer);
+              if (pic) gbitmap_destroy(pic);
+              if (pic_data) free(pic_data);
+              pic_timer = NULL;
+              pic = NULL;
+              pic_data = NULL;
+              pic_waiting = false;
+              pic_id = -1;
+          }
+
+          static void inline_picture_request(void* context)
+          {
+              pic_timer = NULL;
+              pic_waiting = send_request_image(pic_id, false);
+              if (!pic_waiting && ++pic_tries < 5) pic_timer = app_timer_register(700, inline_picture_request, NULL);
+          }
+
+          static void inline_picture_check()
+          {
+              const int id = window_notification_data.currently_selected_bucket;
+              if (id == pic_id) return;
+              inline_picture_reset();
+              pic_id = id;
+              pic_tries = 0;
+              pic_timer = app_timer_register(700, inline_picture_request, NULL);
+          }
+
+          bool inline_picture_receive(const uint8_t* data, size_t length)
+          {
+              if (!pic_waiting || data[0] != pic_id) return false;
+              if (data[3] & 0x01)
+              {
+                  if (pic_data) free(pic_data);
+                  pic_size = data[1] << 8 | data[2];
+                  pic_data = malloc(pic_size);
+                  pic_pos = 0;
+              }
+              const size_t n = length - 4;
+              if (pic_data && pic_pos + n <= pic_size)
+              {
+                  memcpy(pic_data + pic_pos, data + 4, n);
+                  pic_pos += n;
+              }
+              if (data[3] & 0x02)
+              {
+                  pic_waiting = false;
+                  if (pic_data)
+                  {
+                      pic = gbitmap_create_from_png_data(pic_data, pic_pos);
+                      free(pic_data);
+                      pic_data = NULL;
+                      window_notification_ui_redraw_scroller_content();
+                  }
+              }
+              return true;
+          }
+
+          '''
+          edit('window_notification/window_notification.c',
+           ('void window_notification_ui_redraw_scroller_content()\n{', helpers, False),
+           ('    scroll_layer_set_content_size(scroll_layer, GSize(scroller_width, y));', '''    inline_picture_check();
+              if (pic)
+              {
+                  pic_y = y;
+                  y += gbitmap_get_bounds(pic).size.h + MID_TEXT_VERTICAL_PADDING;
+              }
+
+          ''', False),
+           ('    if (window_notification_data.icon != NULL)\n    {\n        static GColor palette[2];', '''    if (pic)
+              {
+                  const GSize size = gbitmap_get_bounds(pic).size;
+                  graphics_draw_bitmap_in_rect(ctx, pic, GRect((bounds.size.w - size.w) / 2, pic_y, size.w, size.h));
+              }
+          ''', False),
+           ('    window_notification_data.active = false;\n    if', '', True))
+          edit('window_notification/window_notification.c',
+           ('static void window_unload(Window* window)\n{\n', '    inline_picture_reset();\n', True))
+          edit('window_image.c',
+           ('void window_image_show(const uint8_t* image_data, const size_t length)\n{\n', '''    if (drawing_layer == NULL && inline_picture_receive(image_data, length)) return;
+              if (image_data[3] & 0x01) inline_picture_reset();
+          ''', True),
+           ('// ReSharper disable once CppParameterMayBeConstPtrOrRef\nstatic void image_layer_paint', 'bool inline_picture_receive(const uint8_t* data, size_t length);\nvoid inline_picture_reset();\n\n', False))
+          PY
       - run: uv tool install pebble-tool && (pebble sdk install latest || true)
       - run: cd watch && pebble build
       - uses: actions/upload-artifact@v4
