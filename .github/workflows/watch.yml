@@ -116,6 +116,76 @@ jobs:
               if (image_data[3] & 0x01) inline_picture_reset();
           ''', True),
            ('// ReSharper disable once CppParameterMayBeConstPtrOrRef\nstatic void image_layer_paint', 'bool inline_picture_receive(const uint8_t* data, size_t length);\nvoid inline_picture_reset();\n\n', False))
+
+          # Time received: no gap when there is no message text, and always after the picture
+          def swap(f, old, new):
+              p = 'watch/src/ui/window_notification/' + f
+              s = open(p).read()
+              assert s.count(old) == 1, old
+              open(p, 'w').write(s.replace(old, new))
+
+          swap('window_notification.h', '    time_t receive_time;\n', '    time_t receive_time;\n    uint16_t time_start;\n')
+          swap('data_loading.c', r'''    window_notification_data.body_text[position++] = '\n';
+              window_notification_data.body_text[position++] = '\n';
+          ''', r'''    if (position > 0)
+              {
+                  window_notification_data.body_text[position++] = '\n';
+                  window_notification_data.body_text[position++] = '\n';
+              }
+              window_notification_data.time_start = position;
+          ''')
+          swap('data_loading.c', '        strcpy(window_notification_data.body_text, "");\n',
+               '        strcpy(window_notification_data.body_text, "");\n        window_notification_data.time_start = 0;\n')
+
+          W = 'window_notification.c'
+          swap(W, 'static int16_t pic_y = 0;\n', '''static int16_t pic_y = 0, pic_time_y = 0;
+
+          static size_t pic_text_end()
+          {
+              const uint16_t start = window_notification_data.time_start;
+              return start >= 2 ? start - 2 : 0;
+          }
+          ''')
+          swap(W, '    body.bounds.origin = GPoint(HORIZONTAL_TEXT_PADDING, y);\n', '''    inline_picture_check();
+              char* text = window_notification_data.body_text;
+              const size_t cut = pic_text_end();
+              const char saved = text[cut];
+              if (pic) text[cut] = 0;
+
+              body.bounds.origin = GPoint(HORIZONTAL_TEXT_PADDING, y);
+          ''')
+          swap(W, '''    inline_picture_check();
+              if (pic)
+              {
+                  pic_y = y;
+                  y += gbitmap_get_bounds(pic).size.h + MID_TEXT_VERTICAL_PADDING;
+              }
+          ''', '''    if (pic)
+              {
+                  text[cut] = saved;
+                  pic_y = y;
+                  y += gbitmap_get_bounds(pic).size.h + MID_TEXT_VERTICAL_PADDING;
+                  pic_time_y = y;
+                  y += graphics_text_layout_get_content_size(
+                      text + window_notification_data.time_start, body.font,
+                      GRect(0, 0, scroller_width - HORIZONTAL_TEXT_PADDING * 3, 3000),
+                      GTextOverflowModeWordWrap, GTextAlignmentLeft).h + MID_TEXT_VERTICAL_PADDING;
+              }
+          ''')
+          swap(W, '    graphics_draw_text(ctx, body.text, body.font, body.bounds, GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);\n',
+          '''    char* text = window_notification_data.body_text;
+              const size_t cut = pic_text_end();
+              const char saved = text[cut];
+              if (pic) text[cut] = 0;
+              graphics_draw_text(ctx, body.text, body.font, body.bounds, GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+              if (pic)
+              {
+                  text[cut] = saved;
+                  graphics_draw_text(ctx, text + window_notification_data.time_start, body.font,
+                      GRect(HORIZONTAL_TEXT_PADDING, pic_time_y, bounds.size.w - HORIZONTAL_TEXT_PADDING * 3, 80),
+                      GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+              }
+          ''')
           PY
       - run: uv tool install pebble-tool && (pebble sdk install latest || true)
       - run: cd watch && pebble build
