@@ -24,7 +24,7 @@ jobs:
 
           // Space around the inline picture (pixels). Raise for more room.
           #define PIC_GAP_ABOVE 5
-          #define PIC_GAP_BELOW 1
+          #define PIC_GAP_BELOW -4
 
           void window_notification_ui_redraw_scroller_content();
 
