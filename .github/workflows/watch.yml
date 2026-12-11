@@ -1,0 +1,15 @@
+name: watch-build
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: matejdro/PebbleNotificationCenter2, ref: "2.42", lfs: true, submodules: recursive}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - uses: astral-sh/setup-uv@v6
+      - run: uv tool install pebble-tool && (pebble sdk install latest || true)
+      - run: cd watch && pebble build
+      - uses: actions/upload-artifact@v4
+        with: {name: watchapp, path: watch/build/*.pbw}
