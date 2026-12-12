@@ -86,7 +86,7 @@ jobs:
               {
                   if (strncmp(window_notification_data.actions[i].text, "Show image", 10) == 0) has_picture = true;
               }
-              if (has_picture) pic_waiting = send_request_image(pic_id, false);
+              if (has_picture) pic_waiting = send_request_image_inline(pic_id);
               if (!pic_waiting && ++pic_tries < 10) pic_timer = app_timer_register(700, inline_picture_request, NULL);
           }
 
@@ -247,6 +247,37 @@ jobs:
                       GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
               }
           ''')
+
+          # Room for a long subtitle (e.g. Discord server and channel) in the header
+          swap('window_notification.h', 'char subtitle_text[21];', 'char subtitle_text[101];')
+
+          # Inline picture request: value 2 tells the phone to leave margins at the sides
+          p = 'watch/src/connection/packets.c'
+          t = open(p).read()
+          t += """
+          bool send_request_image_inline(const uint8_t notification_id)
+          {
+              DictionaryIterator* iterator;
+              const AppMessageResult res = app_message_outbox_begin(&iterator);
+
+              if (res != APP_MSG_OK)
+              {
+                  return false;
+              }
+
+              dict_write_uint8(iterator, 0, 15);
+              dict_write_uint8(iterator, 1, notification_id);
+              dict_write_uint8(iterator, 2, 2);
+              bluetooth_app_message_outbox_send();
+              return true;
+          }
+          """
+          open(p, 'w').write(t)
+          p = 'watch/src/connection/packets.h'
+          t = open(p).read()
+          a = 'bool send_request_image(uint8_t notification_id, bool crop);\n'
+          assert t.count(a) == 1
+          open(p, 'w').write(t.replace(a, a + 'bool send_request_image_inline(uint8_t notification_id);\n'))
           PY
       - run: uv tool install pebble-tool && (pebble sdk install latest || true)
       - run: cd watch && pebble build
