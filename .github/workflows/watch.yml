@@ -356,6 +356,64 @@ jobs:
           sub('        bitmap = gbitmap_create_from_png_data(bitmap_data, bitmap_data_position);\n',
               '        last_png_length = bitmap_data_position;\n        bitmap = gbitmap_create_from_png_data(bitmap_data, bitmap_data_position);\n        if (bitmap == NULL) snprintf(status_text, sizeof(status_text), "Decode failed %uB", (unsigned) last_png_length);\n')
           open(p, 'w').write(t)
+
+          # Zoom toggle by remembered state; a failed decode no longer leaves a useless 0x0 picture
+          p = 'watch/src/ui/window_image.c'
+          t = open(p).read()
+          def sub(a, b):
+              global t
+              assert t.count(a) == 1, a
+              t = t.replace(a, b)
+          sub('static uint8_t notification_id;\n', 'static uint8_t notification_id;\nstatic bool zoomed = false;\n')
+          sub("""    if (bitmap == NULL || drawing_layer == NULL)
+              {
+                  vibes_double_pulse();
+                  return;
+              }
+
+              const GSize bitmap_size = gbitmap_get_bounds(bitmap).size;
+              const GSize window_size = layer_get_bounds(drawing_layer).size;
+
+              const bool success = send_request_image(notification_id, bitmap_size.w != window_size.w || bitmap_size.h != window_size.h);
+              if (!success)
+              {
+                  vibes_double_pulse();
+              }
+              else
+              {
+                  gbitmap_destroy(bitmap);
+                  bitmap = NULL;
+          """, """    if (drawing_layer == NULL)
+              {
+                  vibes_double_pulse();
+                  return;
+              }
+
+              const bool success = send_request_image(notification_id, !zoomed);
+              if (!success)
+              {
+                  vibes_double_pulse();
+              }
+              else
+              {
+                  zoomed = !zoomed;
+                  if (bitmap != NULL) gbitmap_destroy(bitmap);
+                  bitmap = NULL;
+          """)
+          sub('    const GSize bitmap_size = gbitmap_get_bounds(bitmap).size;\n    const GSize window_size = layer_get_bounds(drawing_layer).size;\n    const bool filled = bitmap_size.w == window_size.w && bitmap_size.h == window_size.h;\n\n    if (send_request_image_raw(notification_id, (filled ? 1 : 0) | (direction << 1)))',
+              '    if (send_request_image_raw(notification_id, (zoomed ? 1 : 0) | (direction << 1)))')
+          sub('static void window_load(Window* window)\n{\n', 'static void window_load(Window* window)\n{\n    zoomed = false;\n')
+          sub('        if (bitmap == NULL) snprintf(status_text, sizeof(status_text), "Decode failed %uB", (unsigned) last_png_length);\n',
+              """        if (bitmap != NULL && (gbitmap_get_bounds(bitmap).size.w == 0 || gbitmap_get_bounds(bitmap).size.h == 0))
+                  {
+                      gbitmap_destroy(bitmap);
+                      bitmap = NULL;
+                  }
+                  if (bitmap == NULL) snprintf(status_text, sizeof(status_text), "Too big for watch memory. Press middle.");
+          """)
+          sub('        snprintf(info, sizeof(info), "%dx%d f%d %uB", image_bounds.size.w, image_bounds.size.h,\n            (int) gbitmap_get_format(bitmap), (unsigned) last_png_length);',
+              '        snprintf(info, sizeof(info), "%dx%d %uB free %u", image_bounds.size.w, image_bounds.size.h,\n            (unsigned) last_png_length, (unsigned) heap_bytes_free());')
+          open(p, 'w').write(t)
           PY
       - run: uv tool install pebble-tool && (pebble sdk install latest || true)
       - run: cd watch && pebble build
