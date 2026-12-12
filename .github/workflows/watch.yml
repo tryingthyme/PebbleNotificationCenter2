@@ -27,7 +27,6 @@ jobs:
           #define PIC_GAP_BELOW 4
 
           void window_notification_ui_redraw_scroller_content();
-          bool window_image_is_open();
 
           static GBitmap* pic = NULL;
           static uint8_t* pic_data = NULL;
@@ -81,12 +80,6 @@ jobs:
           static void inline_picture_request(void* context)
           {
               pic_timer = NULL;
-              // Never talk to the phone about the inline picture while the full image screen is open
-              if (window_image_is_open())
-              {
-                  pic_timer = app_timer_register(1500, inline_picture_request, NULL);
-                  return;
-              }
               // Only ask the phone when this notification actually has pictures (it has a "Show image(s)" action)
               bool has_picture = false;
               for (int i = 0; i < window_notification_data.num_actions; i++)
@@ -151,9 +144,9 @@ jobs:
            ('static void window_unload(Window* window)\n{\n', '    inline_picture_reset();\n', True))
           edit('window_image.c',
            ('void window_image_show(const uint8_t* image_data, const size_t length)\n{\n', '''    if (drawing_layer == NULL && inline_picture_receive(image_data, length)) return;
-              if ((image_data[3] & 0x01) && drawing_layer == NULL) inline_picture_reset();
+              if (image_data[3] & 0x01) inline_picture_reset();
           ''', True),
-           ('// ReSharper disable once CppParameterMayBeConstPtrOrRef\nstatic void image_layer_paint', 'bool inline_picture_receive(const uint8_t* data, size_t length);\nvoid inline_picture_reset();\nbool window_image_is_open() { return drawing_layer != NULL; }\n\n', False))
+           ('// ReSharper disable once CppParameterMayBeConstPtrOrRef\nstatic void image_layer_paint', 'bool inline_picture_receive(const uint8_t* data, size_t length);\nvoid inline_picture_reset();\n\n', False))
 
           # Time received: no gap when there is no message text, and always after the picture
           def swap(f, old, new):
@@ -332,6 +325,36 @@ jobs:
           """ + a + """    window_single_click_subscribe(BUTTON_ID_UP, button_up_single);
               window_single_click_subscribe(BUTTON_ID_DOWN, button_down_single);
           """)
+          open(p, 'w').write(t)
+
+          # TEMPORARY diagnostics on the image screen: shows size/format of the received picture or why it failed
+          p = 'watch/src/ui/window_image.c'
+          t = open(p).read()
+          def sub(a, b):
+              global t
+              assert t.count(a) == 1, a
+              t = t.replace(a, b)
+          sub('static uint8_t notification_id;\n', 'static uint8_t notification_id;\nstatic char status_text[48] = "Loading...";\nstatic size_t last_png_length = 0;\n')
+          sub('            "Loading...",\n', '            status_text,\n')
+          sub('        graphics_draw_bitmap_in_rect(ctx, bitmap, GRect(x, y, image_bounds.size.w, image_bounds.size.h));\n',
+          '''        graphics_draw_bitmap_in_rect(ctx, bitmap, GRect(x, y, image_bounds.size.w, image_bounds.size.h));
+
+                  char info[40];
+                  snprintf(info, sizeof(info), "%dx%d f%d %uB", image_bounds.size.w, image_bounds.size.h,
+                      (int) gbitmap_get_format(bitmap), (unsigned) last_png_length);
+                  graphics_context_set_fill_color(ctx, GColorBlack);
+                  graphics_fill_rect(ctx, GRect(0, 0, layer_bounds.size.w, 16), 0, GCornerNone);
+                  graphics_context_set_text_color(ctx, GColorWhite);
+                  graphics_draw_text(ctx, info, fonts_get_system_font(FONT_KEY_GOTHIC_14), GRect(2, 0, layer_bounds.size.w - 4, 16),
+                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+          ''')
+          sub('        gbitmap_destroy(bitmap);\n        bitmap = NULL;\n        layer_mark_dirty(drawing_layer);\n    }\n}\n\nstatic bool has_multiple_images()',
+              '        gbitmap_destroy(bitmap);\n        bitmap = NULL;\n        strcpy(status_text, "Loading...");\n        layer_mark_dirty(drawing_layer);\n    }\n}\n\nstatic bool has_multiple_images()')
+          sub('        bitmap_data = malloc(bitmap_size_bytes);\n', '        bitmap_data = malloc(bitmap_size_bytes);\n        if (bitmap_data == NULL) strcpy(status_text, "Out of memory");\n        else strcpy(status_text, "Loading...");\n')
+          sub('    const size_t png_data_length = length - 4;\n    memcpy(&bitmap_data[bitmap_data_position], &image_data[4], png_data_length);\n    bitmap_data_position += png_data_length;\n',
+              '    if (bitmap_data == NULL)\n    {\n        if (drawing_layer != NULL) layer_mark_dirty(drawing_layer);\n        return;\n    }\n\n    const size_t png_data_length = length - 4;\n    memcpy(&bitmap_data[bitmap_data_position], &image_data[4], png_data_length);\n    bitmap_data_position += png_data_length;\n')
+          sub('        bitmap = gbitmap_create_from_png_data(bitmap_data, bitmap_data_position);\n',
+              '        last_png_length = bitmap_data_position;\n        bitmap = gbitmap_create_from_png_data(bitmap_data, bitmap_data_position);\n        if (bitmap == NULL) snprintf(status_text, sizeof(status_text), "Decode failed %uB", (unsigned) last_png_length);\n')
           open(p, 'w').write(t)
           PY
       - run: uv tool install pebble-tool && (pebble sdk install latest || true)
