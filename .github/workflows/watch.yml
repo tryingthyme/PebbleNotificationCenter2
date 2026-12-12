@@ -27,6 +27,7 @@ jobs:
           #define PIC_GAP_BELOW 4
 
           void window_notification_ui_redraw_scroller_content();
+          bool window_image_is_open();
 
           static GBitmap* pic = NULL;
           static uint8_t* pic_data = NULL;
@@ -80,6 +81,12 @@ jobs:
           static void inline_picture_request(void* context)
           {
               pic_timer = NULL;
+              // Never talk to the phone about the inline picture while the full image screen is open
+              if (window_image_is_open())
+              {
+                  pic_timer = app_timer_register(1500, inline_picture_request, NULL);
+                  return;
+              }
               // Only ask the phone when this notification actually has pictures (it has a "Show image(s)" action)
               bool has_picture = false;
               for (int i = 0; i < window_notification_data.num_actions; i++)
@@ -144,9 +151,9 @@ jobs:
            ('static void window_unload(Window* window)\n{\n', '    inline_picture_reset();\n', True))
           edit('window_image.c',
            ('void window_image_show(const uint8_t* image_data, const size_t length)\n{\n', '''    if (drawing_layer == NULL && inline_picture_receive(image_data, length)) return;
-              if (image_data[3] & 0x01) inline_picture_reset();
+              if ((image_data[3] & 0x01) && drawing_layer == NULL) inline_picture_reset();
           ''', True),
-           ('// ReSharper disable once CppParameterMayBeConstPtrOrRef\nstatic void image_layer_paint', 'bool inline_picture_receive(const uint8_t* data, size_t length);\nvoid inline_picture_reset();\n\n', False))
+           ('// ReSharper disable once CppParameterMayBeConstPtrOrRef\nstatic void image_layer_paint', 'bool inline_picture_receive(const uint8_t* data, size_t length);\nvoid inline_picture_reset();\nbool window_image_is_open() { return drawing_layer != NULL; }\n\n', False))
 
           # Time received: no gap when there is no message text, and always after the picture
           def swap(f, old, new):
