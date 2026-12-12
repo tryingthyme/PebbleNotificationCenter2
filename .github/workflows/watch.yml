@@ -86,7 +86,7 @@ jobs:
               {
                   if (strncmp(window_notification_data.actions[i].text, "Show image", 10) == 0) has_picture = true;
               }
-              if (has_picture) pic_waiting = send_request_image_inline(pic_id);
+              if (has_picture) pic_waiting = send_request_image_raw(pic_id, 8);
               if (!pic_waiting && ++pic_tries < 10) pic_timer = app_timer_register(700, inline_picture_request, NULL);
           }
 
@@ -255,7 +255,7 @@ jobs:
           p = 'watch/src/connection/packets.c'
           t = open(p).read()
           t += """
-          bool send_request_image_inline(const uint8_t notification_id)
+          bool send_request_image_raw(const uint8_t notification_id, const uint8_t value)
           {
               DictionaryIterator* iterator;
               const AppMessageResult res = app_message_outbox_begin(&iterator);
@@ -267,7 +267,7 @@ jobs:
 
               dict_write_uint8(iterator, 0, 15);
               dict_write_uint8(iterator, 1, notification_id);
-              dict_write_uint8(iterator, 2, 2);
+              dict_write_uint8(iterator, 2, value);
               bluetooth_app_message_outbox_send();
               return true;
           }
@@ -277,7 +277,55 @@ jobs:
           t = open(p).read()
           a = 'bool send_request_image(uint8_t notification_id, bool crop);\n'
           assert t.count(a) == 1
-          open(p, 'w').write(t.replace(a, a + 'bool send_request_image_inline(uint8_t notification_id);\n'))
+          open(p, 'w').write(t.replace(a, a + 'bool send_request_image_raw(uint8_t notification_id, uint8_t value);\n'))
+
+          # Image screen: Up/Down page through several pictures (does nothing with a single picture)
+          p = 'watch/src/ui/window_image.c'
+          t = open(p).read()
+          a = '#include "connection/packets.h"\n'
+          assert t.count(a) == 1
+          t = t.replace(a, a + '#include "ui/window_notification/window_notification.h"\n')
+          a = 'static void buttons_config()\n{\n    window_single_click_subscribe(BUTTON_ID_SELECT, button_select_single);\n'
+          assert t.count(a) == 1
+          t = t.replace(a, """static bool has_multiple_images()
+          {
+              for (int i = 0; i < window_notification_data.num_actions; i++)
+              {
+                  if (strncmp(window_notification_data.actions[i].text, "Show images", 11) == 0) return true;
+              }
+              return false;
+          }
+
+          static void request_other_image(uint8_t direction)
+          {
+              if (bitmap == NULL || drawing_layer == NULL || !has_multiple_images()) return;
+
+              const GSize bitmap_size = gbitmap_get_bounds(bitmap).size;
+              const GSize window_size = layer_get_bounds(drawing_layer).size;
+              const bool filled = bitmap_size.w == window_size.w && bitmap_size.h == window_size.h;
+
+              if (send_request_image_raw(notification_id, (filled ? 1 : 0) | (direction << 1)))
+              {
+                  gbitmap_destroy(bitmap);
+                  bitmap = NULL;
+                  layer_mark_dirty(drawing_layer);
+              }
+          }
+
+          static void button_up_single(ClickRecognizerRef recognizer, void* context)
+          {
+              request_other_image(2);
+          }
+
+          static void button_down_single(ClickRecognizerRef recognizer, void* context)
+          {
+              request_other_image(1);
+          }
+
+          """ + a + """    window_single_click_subscribe(BUTTON_ID_UP, button_up_single);
+              window_single_click_subscribe(BUTTON_ID_DOWN, button_down_single);
+          """)
+          open(p, 'w').write(t)
           PY
       - run: uv tool install pebble-tool && (pebble sdk install latest || true)
       - run: cd watch && pebble build
